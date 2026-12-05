@@ -1,0 +1,22 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18316:8000"
+    environment:
+      MALL_AB_HOST: "0.0.0.0"
+      MALL_AB_PORT: "8000"
+      MALL_AB_DB_PATH: "/app/data/mall_ab_governor.db"
+      MALL_AB_CONFIG_PATH: "/app/configs/mall_ab_layers.json"
+    volumes:
+      - mall_ab_data:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  mall_ab_data:

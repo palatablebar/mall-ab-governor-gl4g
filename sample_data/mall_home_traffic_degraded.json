@@ -1,0 +1,42 @@
+{
+  "scenario": "degraded_srm_skew_and_gmv_breach",
+  "decision_cutoff_ts": 1741003600,
+  "requests": [
+    {"request_id": "req_d001", "shopper_id": "", "device_id": "dev_fallback_01", "store_id": "store_bj_01", "request_ts": 1741000100, "channel": "app_home"},
+    {"request_id": "req_d002", "shopper_id": "mbr_20002", "device_id": "dev_fallback_02", "store_id": "store_bj_01", "request_ts": 1741000120, "channel": "app_home"},
+    {"request_id": "req_d003", "shopper_id": "mbr_20003", "device_id": "dev_fallback_03", "store_id": "store_sh_02", "request_ts": 1741000140, "channel": "miniapp_home"},
+    {"request_id": "req_d004", "shopper_id": "mbr_20004", "device_id": "dev_fallback_04", "store_id": "store_gz_03", "request_ts": 1741000160, "channel": "app_home"}
+  ],
+  "srm_observations": {
+    "layer_home_recall": {
+      "recall_ctrl": 6180,
+      "recall_fresh_cf": 1910,
+      "recall_basket_graph": 1910
+    },
+    "layer_home_rank": {
+      "rank_ctrl": 3405,
+      "rank_gmv_multi_task": 3295,
+      "rank_coupon_margin": 3300
+    },
+    "layer_home_rerank": {
+      "rerank_ctrl": 0,
+      "rerank_mmr_fresh": 0
+    }
+  },
+  "bucket_latencies_ms": {
+    "layer_home_recall": {
+      "recall_ctrl": [1000000000.1, 1000000000.4, 1000000000.2, 1000000000.5],
+      "recall_fresh_cf": [1000000000.2, 1000000000.8, 1000000000.3, 1000000000.7]
+    }
+  },
+  "guardrail_events": [
+    {"event_id": "dg_001", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_20001", "exposure_ts": 1741000100, "event_ts": 1741001100, "order_amount_cents": 15000, "added_to_cart": true, "ordered": true},
+    {"event_id": "dg_002", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_20002", "exposure_ts": 1741000120, "event_ts": 1741001200, "order_amount_cents": 14600, "added_to_cart": true, "ordered": true},
+    {"event_id": "dg_003", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_20003", "exposure_ts": 1741000140, "event_ts": 1741001300, "order_amount_cents": 14800, "added_to_cart": true, "ordered": true},
+    {"event_id": "dg_004", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_20004", "exposure_ts": 1741000160, "event_ts": 1741001400, "order_amount_cents": 8200, "added_to_cart": true, "ordered": true},
+    {"event_id": "dg_005", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_20005", "exposure_ts": 1741000180, "event_ts": 1741001500, "order_amount_cents": 7900, "added_to_cart": false, "ordered": true},
+    {"event_id": "dg_006", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_20006", "exposure_ts": 1741000200, "event_ts": 1741001600, "order_amount_cents": 0, "added_to_cart": false, "ordered": false},
+    {"event_id": "dg_007_future_leak", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_20007", "exposure_ts": 1741000220, "event_ts": 1741009999, "order_amount_cents": 99000, "added_to_cart": true, "ordered": true},
+    {"event_id": "dg_008_pre_exposure", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_20008", "exposure_ts": 1741000500, "event_ts": 1741000100, "order_amount_cents": 66000, "added_to_cart": true, "ordered": true}
+  ]
+}

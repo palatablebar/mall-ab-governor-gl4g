@@ -1,0 +1,2 @@
+# 纯 Python 3.11 标准库实现，零第三方依赖（无需 pip/uv 安装）
+# Runtime requires only Python 3.11 standard library modules.

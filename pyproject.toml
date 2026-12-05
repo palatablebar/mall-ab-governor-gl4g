@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mall-ab-governor"
+version = "0.1.0"
+description = "商超首页推荐正交实验分流与流量互斥熔断引擎（纯 Python 3.11 标准库）"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+mall-ab-governor = "mall_ab_governor.cli:main"

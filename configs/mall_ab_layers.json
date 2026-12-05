@@ -1,0 +1,112 @@
+{
+  "service": "mall-ab-governor",
+  "schema_version": "1.0",
+  "default_total_slots": 10000,
+  "srm_alpha": 0.001,
+  "guardrail_thresholds": {
+    "max_aov_drop_ratio": -0.05,
+    "max_atc_drop_ratio": -0.03,
+    "min_bucket_exposures": 20
+  },
+  "layers": [
+    {
+      "layer_id": "layer_home_recall",
+      "layer_name": "商超首页召回正交层",
+      "layer_salt": "salt_mall_recall_9f3a",
+      "total_slots": 10000,
+      "baseline_bucket_id": "recall_ctrl",
+      "buckets": [
+        {
+          "bucket_id": "recall_ctrl",
+          "experiment_id": "exp_recall_2026_q4",
+          "weight": 0.5,
+          "is_baseline": true,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.0
+        },
+        {
+          "bucket_id": "recall_fresh_cf",
+          "experiment_id": "exp_recall_2026_q4",
+          "weight": 0.25,
+          "is_baseline": false,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.12
+        },
+        {
+          "bucket_id": "recall_basket_graph",
+          "experiment_id": "exp_recall_2026_q4",
+          "weight": 0.25,
+          "is_baseline": false,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.18
+        }
+      ]
+    },
+    {
+      "layer_id": "layer_home_rank",
+      "layer_name": "商超首页精排正交层",
+      "layer_salt": "salt_mall_rank_4c7e",
+      "total_slots": 10000,
+      "baseline_bucket_id": "rank_ctrl",
+      "buckets": [
+        {
+          "bucket_id": "rank_ctrl",
+          "experiment_id": "exp_rank_gmv_v3",
+          "weight": 0.34,
+          "is_baseline": true,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.0
+        },
+        {
+          "bucket_id": "rank_gmv_multi_task",
+          "experiment_id": "exp_rank_gmv_v3",
+          "weight": 0.33,
+          "is_baseline": false,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.21
+        },
+        {
+          "bucket_id": "rank_coupon_margin",
+          "experiment_id": "exp_rank_gmv_v3",
+          "weight": 0.33,
+          "is_baseline": false,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.15
+        }
+      ]
+    },
+    {
+      "layer_id": "layer_home_rerank",
+      "layer_name": "商超首页重排混排正交层",
+      "layer_salt": "salt_mall_rerank_8d21",
+      "total_slots": 10000,
+      "baseline_bucket_id": "rerank_ctrl",
+      "buckets": [
+        {
+          "bucket_id": "rerank_ctrl",
+          "experiment_id": "exp_rerank_mmr_v2",
+          "weight": 0.6,
+          "is_baseline": true,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.0
+        },
+        {
+          "bucket_id": "rerank_mmr_fresh",
+          "experiment_id": "exp_rerank_mmr_v2",
+          "weight": 0.4,
+          "is_baseline": false,
+          "start_ts": 1735689600,
+          "end_ts": 1767225600,
+          "prior_logit": 0.09
+        }
+      ]
+    }
+  ]
+}

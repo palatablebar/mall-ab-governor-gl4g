@@ -1,0 +1,52 @@
+{
+  "scenario": "normal_mall_evening_peak",
+  "decision_cutoff_ts": 1741003600,
+  "requests": [
+    {"request_id": "req_m001", "shopper_id": "mbr_10001", "device_id": "dev_a01", "store_id": "store_bj_01", "request_ts": 1741000100, "channel": "app_home"},
+    {"request_id": "req_m002", "shopper_id": "mbr_10002", "device_id": "dev_a02", "store_id": "store_bj_01", "request_ts": 1741000120, "channel": "app_home"},
+    {"request_id": "req_m003", "shopper_id": "mbr_10003", "device_id": "dev_a03", "store_id": "store_sh_02", "request_ts": 1741000140, "channel": "miniapp_home"},
+    {"request_id": "req_m004", "shopper_id": "mbr_10004", "device_id": "dev_a04", "store_id": "store_sh_02", "request_ts": 1741000160, "channel": "app_home"},
+    {"request_id": "req_m005", "shopper_id": "mbr_10005", "device_id": "dev_a05", "store_id": "store_gz_03", "request_ts": 1741000180, "channel": "app_home"},
+    {"request_id": "req_m006", "shopper_id": "mbr_10006", "device_id": "dev_a06", "store_id": "store_gz_03", "request_ts": 1741000200, "channel": "miniapp_home"},
+    {"request_id": "req_m007", "shopper_id": "mbr_10007", "device_id": "dev_a07", "store_id": "store_sz_04", "request_ts": 1741000220, "channel": "app_home"},
+    {"request_id": "req_m008", "shopper_id": "mbr_10008", "device_id": "dev_a08", "store_id": "store_sz_04", "request_ts": 1741000240, "channel": "app_home"},
+    {"request_id": "req_m009", "shopper_id": "mbr_10009", "device_id": "dev_a09", "store_id": "store_bj_01", "request_ts": 1741000260, "channel": "app_home"},
+    {"request_id": "req_m010", "shopper_id": "mbr_10010", "device_id": "dev_a10", "store_id": "store_sh_02", "request_ts": 1741000280, "channel": "miniapp_home"},
+    {"request_id": "req_m011", "shopper_id": "mbr_10011", "device_id": "dev_a11", "store_id": "store_bj_01", "request_ts": 1741000300, "channel": "app_home"},
+    {"request_id": "req_m012", "shopper_id": "mbr_10012", "device_id": "dev_a12", "store_id": "store_hz_05", "request_ts": 1741000320, "channel": "app_home"}
+  ],
+  "srm_observations": {
+    "layer_home_recall": {
+      "recall_ctrl": 5020,
+      "recall_fresh_cf": 2495,
+      "recall_basket_graph": 2485
+    },
+    "layer_home_rank": {
+      "rank_ctrl": 3410,
+      "rank_gmv_multi_task": 3290,
+      "rank_coupon_margin": 3300
+    },
+    "layer_home_rerank": {
+      "rerank_ctrl": 6012,
+      "rerank_mmr_fresh": 3988
+    }
+  },
+  "bucket_latencies_ms": {
+    "layer_home_recall": {
+      "recall_ctrl": [21.4, 22.1, 20.8, 21.9, 23.0],
+      "recall_fresh_cf": [22.0, 21.5, 22.4, 21.8, 22.7],
+      "recall_basket_graph": [23.1, 22.8, 23.4, 22.5, 23.0]
+    }
+  },
+  "guardrail_events": [
+    {"event_id": "ev_001", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_10001", "exposure_ts": 1741000100, "event_ts": 1741001200, "order_amount_cents": 12800, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_002", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_10002", "exposure_ts": 1741000120, "event_ts": 1741001300, "order_amount_cents": 9600, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_003", "layer_id": "layer_home_rank", "bucket_id": "rank_ctrl", "shopper_id": "mbr_10003", "exposure_ts": 1741000140, "event_ts": 1741001400, "order_amount_cents": 0, "added_to_cart": false, "ordered": false},
+    {"event_id": "ev_004", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_10004", "exposure_ts": 1741000160, "event_ts": 1741001500, "order_amount_cents": 13500, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_005", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_10005", "exposure_ts": 1741000180, "event_ts": 1741001600, "order_amount_cents": 10200, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_006", "layer_id": "layer_home_rank", "bucket_id": "rank_gmv_multi_task", "shopper_id": "mbr_10006", "exposure_ts": 1741000200, "event_ts": 1741001700, "order_amount_cents": 0, "added_to_cart": true, "ordered": false},
+    {"event_id": "ev_007", "layer_id": "layer_home_rank", "bucket_id": "rank_coupon_margin", "shopper_id": "mbr_10007", "exposure_ts": 1741000220, "event_ts": 1741001800, "order_amount_cents": 11900, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_008", "layer_id": "layer_home_rank", "bucket_id": "rank_coupon_margin", "shopper_id": "mbr_10008", "exposure_ts": 1741000240, "event_ts": 1741001900, "order_amount_cents": 11100, "added_to_cart": true, "ordered": true},
+    {"event_id": "ev_009", "layer_id": "layer_home_rank", "bucket_id": "rank_coupon_margin", "shopper_id": "mbr_10009", "exposure_ts": 1741000260, "event_ts": 1741002000, "order_amount_cents": 0, "added_to_cart": false, "ordered": false}
+  ]
+}
