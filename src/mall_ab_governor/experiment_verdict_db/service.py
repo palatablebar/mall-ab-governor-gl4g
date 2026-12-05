@@ -5,10 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
-from mall_ab_governor.auto_rollback_switch.contracts import RollbackVoucher
+from mall_ab_governor.auto_rollback_switch.contracts import (
+    CircuitDiagnosticTicket,
+    RollbackVoucher,
+)
 from mall_ab_governor.core.ab_wal_db import AbWalDatabase
 from mall_ab_governor.experiment_verdict_db.contracts import (
     AuditLedgerExport,
+    StoredDiagnosticTicket,
     StoredInspectionRecord,
     StoredVerdictRecord,
     StoredVoucherRecord,
@@ -19,9 +23,13 @@ from mall_ab_governor.experiment_verdict_db.ledger_engine import (
     audit_verdict_conservation,
     export_ledger_report_atomic,
     record_guardrail_report,
+    record_joint_guardrail_report,
     record_srm_report,
 )
-from mall_ab_governor.gmv_guardrail_watch.contracts import GuardrailWatchReport
+from mall_ab_governor.gmv_guardrail_watch.contracts import (
+    GuardrailWatchReport,
+    JointGuardrailReport,
+)
 from mall_ab_governor.ortho_layer_matrix.contracts import MultiLayerAssignmentVerdict
 from mall_ab_governor.srm_chi_detector.contracts import SrmEvaluationReport
 from mall_ab_governor.traffic_epoch_store.contracts import TrafficEpochRecord
@@ -63,6 +71,19 @@ class ExperimentVerdictDbService:
         recorded_at: int | None = None,
     ) -> StoredInspectionRecord:
         return record_guardrail_report(self._repo, report=report, recorded_at=recorded_at)
+
+    def record_joint_guardrail_inspection(
+        self,
+        report: JointGuardrailReport,
+        recorded_at: int | None = None,
+    ) -> StoredInspectionRecord:
+        return record_joint_guardrail_report(self._repo, report=report, recorded_at=recorded_at)
+
+    def record_diagnostic_ticket(self, ticket: CircuitDiagnosticTicket) -> StoredDiagnosticTicket:
+        return self._repo.save_diagnostic_ticket(ticket)
+
+    def list_diagnostic_tickets(self, limit: int = 100) -> list[StoredDiagnosticTicket]:
+        return self._repo.list_diagnostic_tickets(limit=limit)
 
     def list_verdicts(self, limit: int = 200) -> list[StoredVerdictRecord]:
         return self._repo.list_verdicts(limit=limit)

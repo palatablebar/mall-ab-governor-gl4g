@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mall_ab_governor.auto_rollback_switch.contracts import RollbackVoucher
+from mall_ab_governor.auto_rollback_switch.contracts import (
+    CircuitDiagnosticTicket,
+    RollbackVoucher,
+)
 from mall_ab_governor.core.ab_wal_db import AbWalDatabase
 from mall_ab_governor.experiment_verdict_db.service import ExperimentVerdictDbService
 from mall_ab_governor.ortho_layer_matrix.contracts import (
@@ -209,6 +212,60 @@ class TestExperimentVerdictDb(unittest.TestCase):
         self.assertTrue(parsed["conservation"]["conserved"])
         tmp_leftovers = list(export_file.parent.glob("*.tmp"))
         self.assertEqual(tmp_leftovers, [])
+
+    def test_record_diagnostic_ticket_and_export_includes_it(self) -> None:
+        """跨层联合下跌诊断单落账后可查询，并随原子导出报告一并输出。"""
+        ticket = CircuitDiagnosticTicket(
+            ticket_id="cdt_test_001",
+            trigger_source="CROSS_LAYER_JOINT_BREACH",
+            interaction_layer_a="layer_recall",
+            interaction_bucket_a="r_treat",
+            interaction_layer_b="layer_rank",
+            interaction_bucket_b="k_treat",
+            joint_aov_delta_ratio=-0.12,
+            joint_atc_delta_ratio=-0.06,
+            marginal_a_aov_delta_ratio=-0.03,
+            marginal_b_aov_delta_ratio=-0.02,
+            interaction_only=True,
+            confirmed_windows=("w1", "w2"),
+            rollback_results=(
+                {
+                    "layer_id": "layer_recall",
+                    "action": "ROLLED_BACK_TO_BASELINE",
+                    "from_epoch": 1,
+                    "to_epoch": 2,
+                    "voucher_id": "vch_001",
+                },
+                {
+                    "layer_id": "layer_rank",
+                    "action": "ROLLED_BACK_TO_BASELINE",
+                    "from_epoch": 1,
+                    "to_epoch": 2,
+                    "voucher_id": "vch_002",
+                },
+            ),
+            issued_at=3300,
+            reason="joint_breach",
+        )
+        saved = self.ledger.record_diagnostic_ticket(ticket)
+        self.assertEqual(saved.ticket_id, "cdt_test_001")
+        self.assertEqual(saved.layer_ids, ["layer_rank", "layer_recall"])
+
+        listed = self.ledger.list_diagnostic_tickets()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0].interaction["bucket_a"], "r_treat")
+        self.assertEqual(listed[0].confirmed_windows, ["w1", "w2"])
+        self.assertEqual(len(listed[0].rollback_results), 2)
+
+        export_file = self.tmp_dir / "audit_with_ticket.json"
+        export_obj, _ = self.ledger.export_audit_report(
+            epochs=self.epoch_store.list_active_epochs(),
+            output_path=export_file,
+            exported_at=3400,
+        )
+        self.assertEqual(len(export_obj.diagnostic_tickets), 1)
+        parsed = json.loads(export_file.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["diagnostic_tickets"][0]["ticket_id"], "cdt_test_001")
 
 
 if __name__ == "__main__":

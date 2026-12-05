@@ -8,7 +8,10 @@ import time
 from pathlib import Path
 from typing import Sequence
 
-from mall_ab_governor.auto_rollback_switch.contracts import RollbackVoucher
+from mall_ab_governor.auto_rollback_switch.contracts import (
+    CircuitDiagnosticTicket,
+    RollbackVoucher,
+)
 from mall_ab_governor.core.ab_wal_db import (
     AbWalDatabase,
     compute_sha256_hex,
@@ -16,12 +19,16 @@ from mall_ab_governor.core.ab_wal_db import (
 )
 from mall_ab_governor.experiment_verdict_db.contracts import (
     AuditLedgerExport,
+    StoredDiagnosticTicket,
     StoredInspectionRecord,
     StoredVerdictRecord,
     StoredVoucherRecord,
     TrafficConservationAudit,
 )
-from mall_ab_governor.gmv_guardrail_watch.contracts import GuardrailWatchReport
+from mall_ab_governor.gmv_guardrail_watch.contracts import (
+    GuardrailWatchReport,
+    JointGuardrailReport,
+)
 from mall_ab_governor.ortho_layer_matrix.contracts import MultiLayerAssignmentVerdict
 from mall_ab_governor.srm_chi_detector.contracts import SrmEvaluationReport
 from mall_ab_governor.traffic_epoch_store.contracts import TrafficEpochRecord
@@ -240,6 +247,74 @@ class VerdictLedgerRepository:
                 for row in rows
             ]
 
+    def save_diagnostic_ticket(self, ticket: CircuitDiagnosticTicket) -> StoredDiagnosticTicket:
+        layer_ids = sorted({ticket.interaction_layer_a, ticket.interaction_layer_b})
+        interaction_payload = {
+            "layer_a": ticket.interaction_layer_a,
+            "bucket_a": ticket.interaction_bucket_a,
+            "layer_b": ticket.interaction_layer_b,
+            "bucket_b": ticket.interaction_bucket_b,
+            "joint_aov_delta_ratio": ticket.joint_aov_delta_ratio,
+            "joint_atc_delta_ratio": ticket.joint_atc_delta_ratio,
+            "marginal_a_aov_delta_ratio": ticket.marginal_a_aov_delta_ratio,
+            "marginal_b_aov_delta_ratio": ticket.marginal_b_aov_delta_ratio,
+            "interaction_only": ticket.interaction_only,
+        }
+        with self._db.write_transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO diagnostic_tickets (
+                    ticket_id, trigger_source, layer_ids_json, interaction_json,
+                    confirmed_windows_json, rollback_results_json, issued_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    ticket.ticket_id,
+                    ticket.trigger_source,
+                    json.dumps(layer_ids, ensure_ascii=False),
+                    json.dumps(interaction_payload, ensure_ascii=False, sort_keys=True),
+                    json.dumps(list(ticket.confirmed_windows), ensure_ascii=False),
+                    json.dumps(
+                        [dict(item) for item in ticket.rollback_results],
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ),
+                    ticket.issued_at,
+                ),
+            )
+        return StoredDiagnosticTicket(
+            ticket_id=ticket.ticket_id,
+            trigger_source=ticket.trigger_source,
+            layer_ids=layer_ids,
+            interaction=interaction_payload,
+            confirmed_windows=list(ticket.confirmed_windows),
+            rollback_results=[dict(item) for item in ticket.rollback_results],
+            issued_at=ticket.issued_at,
+        )
+
+    def list_diagnostic_tickets(self, limit: int = 100) -> list[StoredDiagnosticTicket]:
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM diagnostic_tickets
+                 ORDER BY issued_at DESC, ticket_id ASC
+                 LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+            return [
+                StoredDiagnosticTicket(
+                    ticket_id=str(row["ticket_id"]),
+                    trigger_source=str(row["trigger_source"]),
+                    layer_ids=list(json.loads(row["layer_ids_json"])),
+                    interaction=dict(json.loads(row["interaction_json"])),
+                    confirmed_windows=list(json.loads(row["confirmed_windows_json"])),
+                    rollback_results=list(json.loads(row["rollback_results_json"])),
+                    issued_at=int(row["issued_at"]),
+                )
+                for row in rows
+            ]
+
 
 def audit_verdict_conservation(
     verdicts: Sequence[StoredVerdictRecord],
@@ -300,6 +375,7 @@ def export_ledger_report_atomic(
     verdicts = repo.list_verdicts(limit=500)
     vouchers = repo.list_vouchers()
     inspections = repo.list_inspections(limit=200)
+    tickets = repo.list_diagnostic_tickets(limit=100)
     conservation = audit_verdict_conservation(verdicts=verdicts, epochs=epochs)
     counts = repo.database.table_counts()
     journal_mode = repo.database.journal_mode()
@@ -309,6 +385,7 @@ def export_ledger_report_atomic(
         "conservation": conservation.to_dict(),
         "voucher_ids": [v.voucher_id for v in vouchers],
         "verdict_ids": [v.verdict_id for v in verdicts],
+        "diagnostic_ticket_ids": [t.ticket_id for t in tickets],
     }
     ledger_digest = compute_sha256_hex(digest_material)
 
@@ -321,6 +398,7 @@ def export_ledger_report_atomic(
         vouchers=tuple(vouchers),
         recent_verdicts=tuple(verdicts),
         recent_inspections=tuple(inspections),
+        diagnostic_tickets=tuple(tickets),
     )
     written_path = write_json_atomic(output_path, export_obj.to_dict())
     return export_obj, written_path
@@ -352,6 +430,27 @@ def record_guardrail_report(
         epoch_version=report.epoch_version,
         config_digest=report.config_digest,
         kind="GUARDRAIL",
+        breached=report.breached,
+        payload=report.to_dict(),
+        recorded_at=recorded_at,
+    )
+
+
+def record_joint_guardrail_report(
+    repo: VerdictLedgerRepository,
+    report: JointGuardrailReport,
+    recorded_at: int | None = None,
+) -> StoredInspectionRecord:
+    """联合护栏巡检落账：跨层报告以联合层标识与联合配置指纹登记。"""
+    joint_layer_id = "joint:" + "+".join(
+        sorted(report.epoch_versions.keys())
+    )
+    joint_epoch = max(report.epoch_versions.values()) if report.epoch_versions else 0
+    return repo.save_inspection(
+        layer_id=joint_layer_id,
+        epoch_version=joint_epoch,
+        config_digest=report.joint_config_digest(),
+        kind="JOINT_GUARDRAIL",
         breached=report.breached,
         payload=report.to_dict(),
         recorded_at=recorded_at,

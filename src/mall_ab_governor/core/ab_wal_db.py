@@ -82,6 +82,42 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         recorded_at INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS circuit_breaker_state (
+        state_key TEXT PRIMARY KEY,
+        config_digest TEXT NOT NULL,
+        consecutive_breaches INTEGER NOT NULL,
+        confirmed_windows_json TEXT NOT NULL,
+        last_window_marker TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        details_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS recovery_plans (
+        plan_id TEXT PRIMARY KEY,
+        layer_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        original_buckets_json TEXT NOT NULL,
+        ladder_json TEXT NOT NULL,
+        current_step INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        reason TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS diagnostic_tickets (
+        ticket_id TEXT PRIMARY KEY,
+        trigger_source TEXT NOT NULL,
+        layer_ids_json TEXT NOT NULL,
+        interaction_json TEXT NOT NULL,
+        confirmed_windows_json TEXT NOT NULL,
+        rollback_results_json TEXT NOT NULL,
+        issued_at INTEGER NOT NULL
+    )
+    """,
 )
 
 
@@ -195,6 +231,9 @@ class AbWalDatabase:
             "verdict_records",
             "rollback_vouchers",
             "inspection_records",
+            "circuit_breaker_state",
+            "recovery_plans",
+            "diagnostic_tickets",
         )
         counts: dict[str, int] = {}
         with self.read_connection() as conn:

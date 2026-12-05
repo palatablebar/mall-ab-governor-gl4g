@@ -2,6 +2,10 @@
 
 from mall_ab_governor.auto_rollback_switch.contracts import (
     CircuitBreakerDecision,
+    CircuitDiagnosticTicket,
+    JointCircuitDecision,
+    RecoveryActionResult,
+    RecoveryPlan,
     RollbackPolicy,
     RollbackVoucher,
 )
@@ -9,6 +13,10 @@ from mall_ab_governor.auto_rollback_switch.service import AutoRollbackSwitchServ
 
 __all__ = [
     "CircuitBreakerDecision",
+    "CircuitDiagnosticTicket",
+    "JointCircuitDecision",
+    "RecoveryActionResult",
+    "RecoveryPlan",
     "RollbackPolicy",
     "RollbackVoucher",
     "AutoRollbackSwitchService",

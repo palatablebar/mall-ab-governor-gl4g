@@ -91,6 +91,30 @@ class StoredInspectionRecord:
 
 
 @dataclass(frozen=True)
+class StoredDiagnosticTicket:
+    """持久化于 SQLite WAL 的跨层联合下跌诊断单条目。"""
+
+    ticket_id: str
+    trigger_source: str
+    layer_ids: list[str]
+    interaction: dict[str, Any]
+    confirmed_windows: list[str]
+    rollback_results: list[dict[str, Any]]
+    issued_at: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ticket_id": self.ticket_id,
+            "trigger_source": self.trigger_source,
+            "layer_ids": list(self.layer_ids),
+            "interaction": dict(self.interaction),
+            "confirmed_windows": list(self.confirmed_windows),
+            "rollback_results": [dict(item) for item in self.rollback_results],
+            "issued_at": self.issued_at,
+        }
+
+
+@dataclass(frozen=True)
 class TrafficConservationAudit:
     """分流台账流量守恒核验结论：确认无丢流量、无重复分配且回切层严格命中基线。"""
 
@@ -124,6 +148,7 @@ class AuditLedgerExport:
     vouchers: tuple[StoredVoucherRecord, ...]
     recent_verdicts: tuple[StoredVerdictRecord, ...]
     recent_inspections: tuple[StoredInspectionRecord, ...]
+    diagnostic_tickets: tuple[StoredDiagnosticTicket, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -135,4 +160,5 @@ class AuditLedgerExport:
             "vouchers": [item.to_dict() for item in self.vouchers],
             "recent_verdicts": [item.to_dict() for item in self.recent_verdicts],
             "recent_inspections": [item.to_dict() for item in self.recent_inspections],
+            "diagnostic_tickets": [item.to_dict() for item in self.diagnostic_tickets],
         }

@@ -14,7 +14,10 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 from mall_ab_governor.cli import GovernorRuntime, default_config_path, default_project_root
-from mall_ab_governor.gmv_guardrail_watch.contracts import GuardrailMetricEvent
+from mall_ab_governor.gmv_guardrail_watch.contracts import (
+    CrossLayerMetricEvent,
+    GuardrailMetricEvent,
+)
 from mall_ab_governor.ortho_layer_matrix.contracts import (
     CrossLayerContaminationError,
     WindowOverlapConflictError,
@@ -30,13 +33,15 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/routes", "summary": "列出全部 HTTP 接口契约"},
     {"method": "GET", "path": "/api/epochs", "summary": "查询全部正交层当前 WAL 版本与缓存统计"},
     {"method": "GET", "path": "/api/audit/orthogonality", "summary": "执行正交层盐值与时间窗互斥核验"},
-    {"method": "GET", "path": "/api/ledger/summary", "summary": "查询裁决台账守恒核验、凭证与统计"},
+    {"method": "GET", "path": "/api/ledger/summary", "summary": "查询裁决台账守恒核验、凭证、诊断单与统计"},
     {"method": "POST", "path": "/api/assign", "summary": "执行会员/设备跨层正交确定性分流并落账"},
     {"method": "POST", "path": "/api/epochs/advance", "summary": "带乐观锁版本号推进实验层分桶配置"},
     {"method": "POST", "path": "/api/srm/check", "summary": "执行 SRM 卡方偏斜检验与 Welford 方差归约"},
     {"method": "POST", "path": "/api/guardrail/check", "summary": "执行客单价/加购率护栏检验与防未来穿越截断"},
-    {"method": "POST", "path": "/api/rollback/evaluate", "summary": "综合 SRM/护栏结果自动触发熔断回切并签发凭证"},
+    {"method": "POST", "path": "/api/guardrail/joint", "summary": "执行跨层联合护栏诊断，定位策略叠加交互下跌组合"},
+    {"method": "POST", "path": "/api/rollback/evaluate", "summary": "综合 SRM/护栏/联合诊断自动触发熔断回切（连续窗口防抖）并签发凭证"},
     {"method": "POST", "path": "/api/rollback/manual", "summary": "手动触发实验层原子回切基线并签发凭证"},
+    {"method": "POST", "path": "/api/rollback/recover", "summary": "回切后受控放量恢复：阶梯推进，禁止一次性切回原权重"},
     {"method": "POST", "path": "/api/ledger/export", "summary": "原子导出 JSON 审计台账报告"},
 )
 
@@ -113,12 +118,14 @@ class MallAbRequestHandler(BaseHTTPRequestHandler):
                 conservation = rt.verdict_db.verify_traffic_conservation(epochs)
                 vouchers = rt.verdict_db.list_vouchers()
                 verdicts = rt.verdict_db.list_verdicts(limit=20)
+                tickets = rt.verdict_db.list_diagnostic_tickets(limit=20)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "table_counts": rt.database.table_counts(),
                         "conservation": conservation.to_dict(),
                         "vouchers": [v.to_dict() for v in vouchers],
+                        "diagnostic_tickets": [t.to_dict() for t in tickets],
                         "recent_verdicts": [v.to_dict() for v in verdicts],
                     },
                 )
@@ -184,9 +191,27 @@ class MallAbRequestHandler(BaseHTTPRequestHandler):
                 )
                 rt.verdict_db.record_guardrail_inspection(report, recorded_at=cutoff_ts)
                 self._send_json(HTTPStatus.OK, report.to_dict())
+            elif route == "/api/guardrail/joint":
+                cutoff_ts = int(body["decision_cutoff_ts"])
+                events = [
+                    CrossLayerMetricEvent.from_dict(item)
+                    for item in body.get("events", [])
+                ]
+                pairs_raw = body.get("layer_pairs")
+                joint_pairs = [tuple(pair) for pair in pairs_raw] if pairs_raw else None
+                epochs = rt.epoch_store.list_active_epochs()
+                report = rt.guardrail_watch.evaluate_cross_layer(
+                    epochs=epochs,
+                    events=events,
+                    decision_cutoff_ts=cutoff_ts,
+                    layer_pairs=joint_pairs,
+                )
+                rt.verdict_db.record_joint_guardrail_inspection(report, recorded_at=cutoff_ts)
+                self._send_json(HTTPStatus.OK, report.to_dict())
             elif route == "/api/rollback/evaluate":
                 layer_id = str(body["layer_id"])
                 epoch = rt.epoch_store.get_active_epoch(layer_id)
+                window_marker = body.get("window_marker")
                 srm_rep = None
                 if "observed_counts" in body:
                     srm_rep = rt.srm_detector.evaluate_layer(
@@ -204,15 +229,90 @@ class MallAbRequestHandler(BaseHTTPRequestHandler):
                         decision_cutoff_ts=int(body["decision_cutoff_ts"]),
                     )
                     rt.verdict_db.record_guardrail_inspection(guard_rep)
+                joint_outcome = None
+                if "joint_events" in body and "decision_cutoff_ts" in body:
+                    joint_events = [
+                        CrossLayerMetricEvent.from_dict(item) for item in body["joint_events"]
+                    ]
+                    pairs_raw = body.get("joint_layer_pairs")
+                    joint_pairs = [tuple(pair) for pair in pairs_raw] if pairs_raw else None
+                    joint_report = rt.guardrail_watch.evaluate_cross_layer(
+                        epochs=rt.epoch_store.list_active_epochs(),
+                        events=joint_events,
+                        decision_cutoff_ts=int(body["decision_cutoff_ts"]),
+                        layer_pairs=joint_pairs,
+                    )
+                    rt.verdict_db.record_joint_guardrail_inspection(joint_report)
+                    joint_decision = rt.rollback_switch.evaluate_joint_and_act(
+                        joint_report=joint_report,
+                        actor=str(body.get("actor", "api_auto_rollback")),
+                        window_marker=window_marker,
+                    )
+                    for layer_decision in joint_decision.layer_decisions:
+                        if layer_decision.voucher is not None:
+                            rt.verdict_db.record_voucher(layer_decision.voucher)
+                    if joint_decision.diagnostic_ticket is not None:
+                        rt.verdict_db.record_diagnostic_ticket(
+                            joint_decision.diagnostic_ticket
+                        )
+                    joint_outcome = joint_decision.to_dict()
                 decision = rt.rollback_switch.evaluate_and_act(
                     layer_id=layer_id,
                     srm_report=srm_rep,
                     guardrail_report=guard_rep,
                     actor=str(body.get("actor", "api_auto_rollback")),
+                    window_marker=window_marker,
                 )
                 if decision.voucher is not None:
                     rt.verdict_db.record_voucher(decision.voucher)
-                self._send_json(HTTPStatus.OK, decision.to_dict())
+                payload = decision.to_dict()
+                if joint_outcome is not None:
+                    payload["joint_decision"] = joint_outcome
+                self._send_json(HTTPStatus.OK, payload)
+            elif route == "/api/rollback/recover":
+                layer_id = str(body["layer_id"])
+                action = str(body["action"])
+                actor = str(body.get("actor", "api_recovery_ops"))
+                if action == "start":
+                    outcome = rt.rollback_switch.start_recovery(
+                        layer_id=layer_id,
+                        actor=actor,
+                        reason=str(body.get("reason", "controlled_recovery_start")),
+                    )
+                    self._send_json(HTTPStatus.OK, outcome.to_dict())
+                elif action == "advance":
+                    epoch = rt.epoch_store.get_active_epoch(layer_id)
+                    srm_rep = None
+                    if "observed_counts" in body:
+                        srm_rep = rt.srm_detector.evaluate_layer(
+                            epoch=epoch,
+                            observed_counts=body["observed_counts"],
+                            bucket_latencies=body.get("bucket_latencies"),
+                        )
+                        rt.verdict_db.record_srm_inspection(srm_rep)
+                    guard_rep = None
+                    if "events" in body and "decision_cutoff_ts" in body:
+                        events = [
+                            GuardrailMetricEvent.from_dict(item) for item in body["events"]
+                        ]
+                        guard_rep = rt.guardrail_watch.evaluate_layer(
+                            epoch=epoch,
+                            events=events,
+                            decision_cutoff_ts=int(body["decision_cutoff_ts"]),
+                        )
+                        rt.verdict_db.record_guardrail_inspection(guard_rep)
+                    outcome = rt.rollback_switch.advance_recovery(
+                        layer_id=layer_id,
+                        srm_report=srm_rep,
+                        guardrail_report=guard_rep,
+                        actor=actor,
+                    )
+                    self._send_json(HTTPStatus.OK, outcome.to_dict())
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"unknown recovery action: {action}"},
+                    )
             elif route == "/api/rollback/manual":
                 decision = rt.rollback_switch.manual_rollback(
                     layer_id=str(body["layer_id"]),

@@ -135,3 +135,132 @@ class GuardrailWatchReport:
             "status": self.status,
             "reason": self.reason,
         }
+
+
+@dataclass(frozen=True)
+class CrossLayerMetricEvent:
+    """携带跨正交层分桶结果的加购与成交明细事件（用于联合护栏诊断）。"""
+
+    event_id: str
+    assignments: dict[str, str]
+    shopper_id: str
+    exposure_ts: int
+    event_ts: int
+    order_amount_cents: int
+    added_to_cart: bool
+    ordered: bool
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "CrossLayerMetricEvent":
+        assignments_raw = raw.get("assignments", {})
+        if not isinstance(assignments_raw, dict) or not assignments_raw:
+            raise ValueError("cross-layer event requires non-empty assignments map")
+        assignments = {str(k).strip(): str(v).strip() for k, v in assignments_raw.items()}
+        return cls(
+            event_id=str(raw["event_id"]).strip(),
+            assignments=assignments,
+            shopper_id=str(raw.get("shopper_id", "")).strip(),
+            exposure_ts=int(raw["exposure_ts"]),
+            event_ts=int(raw["event_ts"]),
+            order_amount_cents=int(raw.get("order_amount_cents", 0)),
+            added_to_cart=bool(raw.get("added_to_cart", False)),
+            ordered=bool(raw.get("ordered", False)),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "assignments": dict(self.assignments),
+            "shopper_id": self.shopper_id,
+            "exposure_ts": self.exposure_ts,
+            "event_ts": self.event_ts,
+            "order_amount_cents": self.order_amount_cents,
+            "added_to_cart": self.added_to_cart,
+            "ordered": self.ordered,
+        }
+
+
+@dataclass(frozen=True)
+class InteractionFinding:
+    """跨层交互组合诊断定位：联合 cell 击穿而各层边际（孤立评估）是否健康。"""
+
+    layer_a: str
+    bucket_a: str
+    layer_b: str
+    bucket_b: str
+    cell_exposures: int
+    cell_orders: int
+    joint_aov_delta_ratio: float
+    joint_atc_delta_ratio: float
+    marginal_a_aov_delta_ratio: float
+    marginal_b_aov_delta_ratio: float
+    marginal_a_atc_delta_ratio: float
+    marginal_b_atc_delta_ratio: float
+    aov_breached: bool
+    atc_breached: bool
+    interaction_only: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "layer_a": self.layer_a,
+            "bucket_a": self.bucket_a,
+            "layer_b": self.layer_b,
+            "bucket_b": self.bucket_b,
+            "cell_exposures": self.cell_exposures,
+            "cell_orders": self.cell_orders,
+            "joint_aov_delta_ratio": round(self.joint_aov_delta_ratio, 6),
+            "joint_atc_delta_ratio": round(self.joint_atc_delta_ratio, 6),
+            "marginal_a_aov_delta_ratio": round(self.marginal_a_aov_delta_ratio, 6),
+            "marginal_b_aov_delta_ratio": round(self.marginal_b_aov_delta_ratio, 6),
+            "marginal_a_atc_delta_ratio": round(self.marginal_a_atc_delta_ratio, 6),
+            "marginal_b_atc_delta_ratio": round(self.marginal_b_atc_delta_ratio, 6),
+            "aov_breached": self.aov_breached,
+            "atc_breached": self.atc_breached,
+            "interaction_only": self.interaction_only,
+        }
+
+
+@dataclass(frozen=True)
+class JointGuardrailReport:
+    """跨正交层联合护栏诊断报告：定位孤立评估漏检的策略叠加下跌组合。"""
+
+    layer_pairs: tuple[tuple[str, str], ...]
+    epoch_versions: dict[str, int]
+    config_digests: dict[str, str]
+    decision_cutoff_ts: int
+    accepted_events: int
+    future_leakage_rejected: int
+    pre_exposure_rejected: int
+    duplicate_event_rejected: int
+    findings: tuple[InteractionFinding, ...]
+    breached: bool
+    status: str
+    reason: str
+
+    def joint_config_digest(self) -> str:
+        """对涉及层版本与摘要计算联合指纹，用于熔断侧新鲜度与防抖状态绑定。"""
+        from mall_ab_governor.core.ab_wal_db import compute_sha256_hex
+
+        return compute_sha256_hex(
+            {
+                "layer_pairs": [list(pair) for pair in self.layer_pairs],
+                "epoch_versions": self.epoch_versions,
+                "config_digests": self.config_digests,
+            }
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "layer_pairs": [list(pair) for pair in self.layer_pairs],
+            "epoch_versions": dict(self.epoch_versions),
+            "config_digests": dict(self.config_digests),
+            "decision_cutoff_ts": self.decision_cutoff_ts,
+            "accepted_events": self.accepted_events,
+            "future_leakage_rejected": self.future_leakage_rejected,
+            "pre_exposure_rejected": self.pre_exposure_rejected,
+            "duplicate_event_rejected": self.duplicate_event_rejected,
+            "findings": [item.to_dict() for item in self.findings],
+            "breached": self.breached,
+            "status": self.status,
+            "reason": self.reason,
+        }

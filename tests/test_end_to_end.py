@@ -47,13 +47,23 @@ class TestEndToEndGovernor(unittest.TestCase):
         self.assertTrue(export_path.is_file())
 
     def test_cli_degraded_scenario_triggers_srm_and_guardrail_rollbacks(self) -> None:
-        """降级流量演练：SRM 偏斜与客单价护栏击穿触发自动回切，未来穿越被拦截，回切后 100% 命中基线。"""
+        """降级流量演练：SRM 偏斜与客单价护栏击穿经连续窗口确认后触发自动回切，未来穿越被拦截，回切后 100% 命中基线。"""
         out = self._run_cli(["degraded"])
         self.assertEqual(out["journal_mode"], "wal")
         voucher_layers = {v["layer_id"] for v in out["vouchers_issued"]}
         self.assertIn("layer_home_recall", voucher_layers)
         self.assertIn("layer_home_rank", voucher_layers)
         self.assertNotIn("layer_home_rerank", voucher_layers)
+
+        # 连续窗口确认防抖：第一窗仅登记待确认，第二窗确认后才回切
+        windows = out["evaluation_windows"]
+        self.assertEqual(len(windows), 2)
+        w0_actions = {d["layer_id"]: d["action"] for d in windows[0]["rollback_decisions"]}
+        self.assertEqual(w0_actions["layer_home_recall"], "PENDING_CONFIRMATION")
+        self.assertEqual(w0_actions["layer_home_rank"], "PENDING_CONFIRMATION")
+        w1_actions = {d["layer_id"]: d["action"] for d in windows[1]["rollback_decisions"]}
+        self.assertEqual(w1_actions["layer_home_recall"], "ROLLED_BACK_TO_BASELINE")
+        self.assertEqual(w1_actions["layer_home_rank"], "ROLLED_BACK_TO_BASELINE")
 
         rerank_srm = next(r for r in out["srm_reports"] if r["layer_id"] == "layer_home_rerank")
         self.assertEqual(rerank_srm["status"], "INSUFFICIENT_SAMPLE")
@@ -70,6 +80,119 @@ class TestEndToEndGovernor(unittest.TestCase):
         self.assertEqual(by_layer["layer_home_rank"]["bucket_id"], "rank_ctrl")
         self.assertEqual(by_layer["layer_home_rank"]["epoch_version"], 2)
         self.assertTrue(out["conservation"]["conserved"])
+
+    def test_cli_joint_scenario_locates_interaction_and_rolls_back_pair(self) -> None:
+        """联合下跌演练：单层孤立评估全部健康，联合诊断定位召回×精排交互组合，连续窗口确认后精准回切层对并签发诊断单。"""
+        export_path = self.tmp_dir / "joint_report.json"
+        out = self._run_cli(["joint", "--export", str(export_path)])
+
+        # 单层孤立评估查不出叠加下跌
+        single_status = {r["layer_id"]: r["status"] for r in out["guardrail_reports"]}
+        self.assertEqual(single_status["layer_home_recall"], "OK")
+        self.assertEqual(single_status["layer_home_rank"], "OK")
+
+        # 联合诊断定位交互组合（边际健康、联合击穿）
+        joint = out["joint_guardrail_report"]
+        self.assertEqual(joint["status"], "JOINT_INTERACTION_BREACH")
+        finding = joint["findings"][0]
+        combo = {
+            (finding["layer_a"], finding["bucket_a"]),
+            (finding["layer_b"], finding["bucket_b"]),
+        }
+        self.assertEqual(
+            combo,
+            {
+                ("layer_home_recall", "recall_fresh_cf"),
+                ("layer_home_rank", "rank_gmv_multi_task"),
+            },
+        )
+        self.assertTrue(finding["interaction_only"])
+
+        # 防抖：第一窗待确认，第二窗联合回切
+        w0 = out["evaluation_windows"][0]["joint_decision"]
+        w1 = out["evaluation_windows"][1]["joint_decision"]
+        self.assertEqual(w0["action"], "PENDING_CONFIRMATION")
+        self.assertEqual(w1["action"], "JOINT_ROLLED_BACK")
+
+        # 仅回切交互层对，重排层不受误伤
+        voucher_layers = {v["layer_id"] for v in out["vouchers_issued"]}
+        self.assertEqual(voucher_layers, {"layer_home_recall", "layer_home_rank"})
+        epochs = {e["layer_id"]: e for e in out["active_epochs"]}
+        self.assertEqual(epochs["layer_home_rerank"]["status"], "ACTIVE")
+
+        # 诊断单定位交互组合与回切结果
+        self.assertEqual(len(out["diagnostic_tickets"]), 1)
+        ticket = out["diagnostic_tickets"][0]
+        ticket_combo = {
+            (ticket["interaction_layer_a"], ticket["interaction_bucket_a"]),
+            (ticket["interaction_layer_b"], ticket["interaction_bucket_b"]),
+        }
+        self.assertEqual(
+            ticket_combo,
+            {
+                ("layer_home_recall", "recall_fresh_cf"),
+                ("layer_home_rank", "rank_gmv_multi_task"),
+            },
+        )
+        self.assertEqual(len(ticket["confirmed_windows"]), 2)
+        results_by_layer = {r["layer_id"]: r for r in ticket["rollback_results"]}
+        self.assertEqual(results_by_layer["layer_home_recall"]["action"], "ROLLED_BACK_TO_BASELINE")
+        self.assertEqual(results_by_layer["layer_home_rank"]["to_epoch"], 2)
+        self.assertIsNotNone(results_by_layer["layer_home_recall"]["voucher_id"])
+
+        # 台账落库诊断单且导出报告可查验
+        self.assertTrue(export_path.is_file())
+        exported = json.loads(export_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(exported["diagnostic_tickets"]), 1)
+        self.assertEqual(
+            exported["diagnostic_tickets"][0]["ticket_id"], ticket["ticket_id"]
+        )
+        self.assertTrue(out["conservation"]["conserved"])
+
+    def test_cli_controlled_recovery_after_rollback_restores_stepwise(self) -> None:
+        """回切后放量必须走受控恢复阶梯：逐级推进、禁止一次性切回原权重。"""
+        db_file = str(self.tmp_dir / "recovery.db")
+        self._run_cli(["--db", db_file, "degraded"])
+
+        started = self._run_cli(
+            ["--db", db_file, "recover", "--layer-id", "layer_home_recall", "--action", "start"]
+        )
+        self.assertEqual(started["action"], "RECOVERY_STARTED")
+        self.assertEqual(started["restore_fraction"], 0.25)
+        self.assertEqual(started["layer_status"], "RECOVERING")
+
+        # 无健康证据不得推进（防越权盲放）
+        rejected = self._run_cli(
+            ["--db", db_file, "recover", "--layer-id", "layer_home_recall", "--action", "advance"]
+        )
+        self.assertEqual(rejected["action"], "REJECTED")
+
+        # 第一级阶梯（25%）期望配比 0.875/0.0625/0.0625
+        step2 = self._run_cli(
+            [
+                "--db", db_file, "recover", "--layer-id", "layer_home_recall",
+                "--action", "advance",
+                "--counts", '{"recall_ctrl":8750,"recall_fresh_cf":625,"recall_basket_graph":625}',
+            ]
+        )
+        self.assertEqual(step2["action"], "RECOVERY_STEP_ADVANCED")
+        self.assertEqual(step2["restore_fraction"], 0.5)
+
+        # 第二级阶梯（50%）期望配比 0.75/0.125/0.125
+        step3 = self._run_cli(
+            [
+                "--db", db_file, "recover", "--layer-id", "layer_home_recall",
+                "--action", "advance",
+                "--counts", '{"recall_ctrl":7500,"recall_fresh_cf":1250,"recall_basket_graph":1250}',
+            ]
+        )
+        self.assertEqual(step3["action"], "RECOVERY_COMPLETED")
+        self.assertEqual(step3["restore_fraction"], 1.0)
+        self.assertEqual(step3["layer_status"], "ACTIVE")
+
+        # 恢复完成后原权重精确复原
+        epochs_out = self._run_cli(["--db", db_file, "assign", "--request-id", "req_rec_1", "--shopper-id", "mbr_rec_1"])
+        self.assertEqual(len(epochs_out["layer_decisions"]), 3)
 
     def test_cli_assign_check_srm_and_rollback_subcommands(self) -> None:
         """验证 assign、check-srm 与 rollback 三个命令行子命令均可独立运行并输出合法 JSON。"""
@@ -169,12 +292,31 @@ class TestEndToEndGovernor(unittest.TestCase):
             self.assertEqual(st, 409)
             self.assertEqual(conflict["actual_version"], 1)
 
-            # 触发 SRM 偏斜自动熔断
+            # 触发 SRM 偏斜自动熔断：单次毛刺仅登记待确认，连续第二窗确认后才回切
+            st, rb1 = _req(
+                "POST",
+                "/api/rollback/evaluate",
+                {
+                    "layer_id": "layer_home_recall",
+                    "window_marker": "win_1",
+                    "observed_counts": {
+                        "recall_ctrl": 6800,
+                        "recall_fresh_cf": 1600,
+                        "recall_basket_graph": 1600,
+                    },
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertFalse(rb1["triggered"])
+            self.assertEqual(rb1["action"], "PENDING_CONFIRMATION")
+            self.assertEqual(rb1["consecutive_breaches"], 1)
+
             st, rb = _req(
                 "POST",
                 "/api/rollback/evaluate",
                 {
                     "layer_id": "layer_home_recall",
+                    "window_marker": "win_2",
                     "observed_counts": {
                         "recall_ctrl": 6800,
                         "recall_fresh_cf": 1600,
@@ -185,6 +327,7 @@ class TestEndToEndGovernor(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertTrue(rb["triggered"])
             self.assertEqual(rb["to_epoch"], 2)
+            self.assertEqual(rb["confirmed_windows"], ["win_1", "win_2"])
 
             # 原子导出审计报告
             export_file = self.tmp_dir / "http_audit.json"
@@ -220,7 +363,13 @@ class TestEndToEndGovernor(unittest.TestCase):
             ep,
             {"recall_ctrl": 7000, "recall_fresh_cf": 1500, "recall_basket_graph": 1500},
         )
-        decision = rt.rollback_switch.evaluate_and_act("layer_home_recall", srm_report=srm)
+        pending = rt.rollback_switch.evaluate_and_act(
+            "layer_home_recall", srm_report=srm, window_marker="w1"
+        )
+        self.assertEqual(pending.action, "PENDING_CONFIRMATION")
+        decision = rt.rollback_switch.evaluate_and_act(
+            "layer_home_recall", srm_report=srm, window_marker="w2"
+        )
         self.assertTrue(decision.triggered)
         assert decision.voucher is not None
         rt.verdict_db.record_voucher(decision.voucher)

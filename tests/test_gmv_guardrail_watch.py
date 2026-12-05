@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from mall_ab_governor.gmv_guardrail_watch.contracts import (
+    CrossLayerMetricEvent,
     GuardrailMetricEvent,
     GuardrailThresholdConfig,
 )
@@ -138,6 +139,171 @@ class TestGmvGuardrailWatch(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             self.watch.evaluate_layer(self.epoch, bad, decision_cutoff_ts=4000)
+
+
+def _recall_epoch() -> TrafficEpochRecord:
+    return TrafficEpochRecord(
+        layer_id="layer_home_recall",
+        layer_name="商超首页召回层",
+        layer_salt="salt_recall",
+        total_slots=10000,
+        baseline_bucket_id="recall_ctrl",
+        epoch_version=1,
+        status="ACTIVE",
+        config_digest="digest_recall_v1",
+        buckets=(
+            EpochBucketRule("recall_ctrl", "exp_recall", 0.5, True, 1000, 9000),
+            EpochBucketRule("recall_treat", "exp_recall", 0.5, False, 1000, 9000),
+        ),
+        updated_at=1000,
+        updated_by="test",
+        reason="init",
+    )
+
+
+def _joint_event(
+    event_id: str,
+    recall_bucket: str,
+    rank_bucket: str,
+    amount: int,
+    exposure_ts: int = 2000,
+    event_ts: int = 3000,
+    added_to_cart: bool = True,
+) -> CrossLayerMetricEvent:
+    return CrossLayerMetricEvent(
+        event_id=event_id,
+        assignments={
+            "layer_home_recall": recall_bucket,
+            "layer_home_rank": rank_bucket,
+        },
+        shopper_id=f"shopper_{event_id}",
+        exposure_ts=exposure_ts,
+        event_ts=event_ts,
+        order_amount_cents=amount,
+        added_to_cart=added_to_cart,
+        ordered=amount > 0,
+    )
+
+
+class TestCrossLayerJointGuardrail(unittest.TestCase):
+    """验证跨层联合护栏诊断：定位单层孤立评估漏检的策略叠加交互下跌。"""
+
+    def setUp(self) -> None:
+        self.epochs = [_recall_epoch(), _rank_epoch()]
+        self.watch = GmvGuardrailWatchService(
+            GuardrailThresholdConfig(
+                max_aov_drop_ratio=-0.05,
+                max_atc_drop_ratio=-0.03,
+                min_bucket_exposures=3,
+            )
+        )
+
+    def _build_interaction_events(self) -> list[CrossLayerMetricEvent]:
+        events: list[CrossLayerMetricEvent] = []
+        # 双基线 cell：AOV 15000
+        for i in range(6):
+            events.append(_joint_event(f"base_{i}", "recall_ctrl", "rank_ctrl", 15000))
+        # 单处理与基线组合 cell：全部健康
+        for i in range(3):
+            events.append(_joint_event(f"rt_{i}", "recall_treat", "rank_ctrl", 15000))
+            events.append(_joint_event(f"tr_{i}", "recall_ctrl", "rank_treat", 15000))
+        # 联合 cell：AOV 14000（联合跌 6.67% 击穿；两侧边际仅跌约 3.8% 不击穿）
+        for i in range(4):
+            events.append(_joint_event(f"joint_{i}", "recall_treat", "rank_treat", 14000))
+        return events
+
+    def test_interaction_decline_detected_when_isolated_marginals_healthy(self) -> None:
+        """召回×精排策略叠加导致联合 cell 客单价击穿，而各层边际（孤立评估口径）均未击穿。"""
+        events = self._build_interaction_events()
+        report = self.watch.evaluate_cross_layer(
+            self.epochs, events, decision_cutoff_ts=5000
+        )
+        self.assertEqual(report.status, "JOINT_INTERACTION_BREACH")
+        self.assertTrue(report.breached)
+        self.assertEqual(len(report.findings), 1)
+
+        finding = report.findings[0]
+        combo = {
+            (finding.layer_a, finding.bucket_a),
+            (finding.layer_b, finding.bucket_b),
+        }
+        self.assertEqual(
+            combo,
+            {
+                ("layer_home_recall", "recall_treat"),
+                ("layer_home_rank", "rank_treat"),
+            },
+        )
+        self.assertAlmostEqual(finding.joint_aov_delta_ratio, -1.0 / 15.0, places=6)
+        self.assertAlmostEqual(finding.marginal_a_aov_delta_ratio, -2.0 / 52.5, places=6)
+        self.assertAlmostEqual(finding.marginal_b_aov_delta_ratio, -2.0 / 52.5, places=6)
+        self.assertTrue(finding.aov_breached)
+        self.assertTrue(finding.interaction_only)
+
+        # 同一批数据按单层孤立评估确实查不出下跌（复现线上漏检场景）
+        single_layer_events = [
+            GuardrailMetricEvent(
+                ev.event_id, "layer_home_recall",
+                ev.assignments["layer_home_recall"], ev.shopper_id,
+                ev.exposure_ts, ev.event_ts, ev.order_amount_cents,
+                ev.added_to_cart, ev.ordered,
+            )
+            for ev in events
+        ]
+        isolated = self.watch.evaluate_layer(
+            self.epochs[0], single_layer_events, decision_cutoff_ts=5000
+        )
+        self.assertFalse(isolated.breached)
+
+    def test_joint_evaluation_rejects_future_and_pre_exposure_events(self) -> None:
+        """联合评估同样执行严格因果时序截断：未来穿越与曝光前事件均被拦截。"""
+        events = self._build_interaction_events()
+        events.append(
+            _joint_event("future_leak", "recall_treat", "rank_treat", 99000, event_ts=9999)
+        )
+        events.append(
+            _joint_event("pre_exposure", "recall_treat", "rank_treat", 88000, exposure_ts=4500, event_ts=3000)
+        )
+        report = self.watch.evaluate_cross_layer(
+            self.epochs, events, decision_cutoff_ts=5000
+        )
+        self.assertEqual(report.future_leakage_rejected, 1)
+        self.assertEqual(report.pre_exposure_rejected, 1)
+        finding = report.findings[0]
+        self.assertAlmostEqual(finding.joint_aov_delta_ratio, -1.0 / 15.0, places=6)
+
+    def test_joint_healthy_cells_report_ok(self) -> None:
+        """所有联合 cell 均健康时联合报告为 OK 且不产生诊断 finding。"""
+        events: list[CrossLayerMetricEvent] = []
+        for i in range(4):
+            events.append(_joint_event(f"base_{i}", "recall_ctrl", "rank_ctrl", 15000))
+            events.append(_joint_event(f"rt_{i}", "recall_treat", "rank_ctrl", 15100))
+            events.append(_joint_event(f"tr_{i}", "recall_ctrl", "rank_treat", 14900))
+            events.append(_joint_event(f"joint_{i}", "recall_treat", "rank_treat", 15050))
+        report = self.watch.evaluate_cross_layer(
+            self.epochs, events, decision_cutoff_ts=5000
+        )
+        self.assertEqual(report.status, "OK")
+        self.assertFalse(report.breached)
+        self.assertEqual(report.findings, ())
+
+    def test_joint_empty_events_insufficient_sample(self) -> None:
+        """无因果有效跨层事件时安全返回 INSUFFICIENT_SAMPLE。"""
+        report = self.watch.evaluate_cross_layer(
+            self.epochs, [], decision_cutoff_ts=5000
+        )
+        self.assertEqual(report.status, "INSUFFICIENT_SAMPLE")
+        self.assertFalse(report.breached)
+
+    def test_joint_unknown_layer_pair_rejected(self) -> None:
+        """指定未注册的层对时立即报错，防止对错层组合做联合诊断。"""
+        with self.assertRaises(KeyError):
+            self.watch.evaluate_cross_layer(
+                self.epochs,
+                [],
+                decision_cutoff_ts=5000,
+                layer_pairs=[("layer_home_recall", "layer_ghost")],
+            )
 
 
 if __name__ == "__main__":

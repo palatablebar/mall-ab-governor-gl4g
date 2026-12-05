@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Sequence
 
 from mall_ab_governor.auto_rollback_switch.contracts import (
     RollbackPolicy,
@@ -14,7 +14,10 @@ from mall_ab_governor.auto_rollback_switch.contracts import (
 )
 from mall_ab_governor.gmv_guardrail_watch.contracts import GuardrailWatchReport
 from mall_ab_governor.srm_chi_detector.contracts import SrmEvaluationReport
-from mall_ab_governor.traffic_epoch_store.contracts import TrafficEpochRecord
+from mall_ab_governor.traffic_epoch_store.contracts import (
+    EpochBucketRule,
+    TrafficEpochRecord,
+)
 
 
 @dataclass(frozen=True)
@@ -230,3 +233,32 @@ def verify_rollback_voucher_signature(voucher: RollbackVoucher, signing_secret: 
         hashlib.sha256,
     ).hexdigest()
     return hmac.compare_digest(expected, voucher.signature)
+
+
+def build_recovery_step_buckets(
+    original_buckets: Sequence[EpochBucketRule],
+    baseline_bucket_id: str,
+    fraction: float,
+) -> list[EpochBucketRule]:
+    """按恢复阶梯比例缩放处理桶权重，剩余流量守恒回补基线桶。
+
+    ``fraction`` 为原处理桶权重的恢复比例：0 表示全部停留在基线（回切态），
+    1.0 表示完整恢复原始权重。处理桶按 ``weight * fraction`` 缩放，差额
+    ``Σ(原处理权重) * (1 - fraction)`` 全部回补基线桶，保证总权重严格守恒，
+    且任何单步都不会越过阶梯直接跳回原权重。
+    """
+    if fraction <= 0.0 or fraction > 1.0:
+        raise ValueError(f"recovery fraction must be within (0, 1]: {fraction}")
+    if not any(b.bucket_id == baseline_bucket_id for b in original_buckets):
+        raise ValueError(f"baseline bucket {baseline_bucket_id} missing in recovery source")
+    treatment_weight_sum = sum(
+        b.weight for b in original_buckets if b.bucket_id != baseline_bucket_id
+    )
+    baseline_top_up = treatment_weight_sum * (1.0 - fraction)
+    stepped: list[EpochBucketRule] = []
+    for rule in original_buckets:
+        if rule.bucket_id == baseline_bucket_id:
+            stepped.append(replace(rule, weight=rule.weight + baseline_top_up))
+        else:
+            stepped.append(replace(rule, weight=rule.weight * fraction))
+    return stepped
